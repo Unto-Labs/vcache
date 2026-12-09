@@ -541,6 +541,18 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
       }
       continue;
     }
+    // The joined spelling, -xc++ or -xassembler, which gcc and clang both
+    // accept. It has to set the language as well: left to the extension,
+    // -xassembler on a .S file would pass for assembler-with-cpp, and under
+    // -xassembler gcc -E prints nothing, so the source would never reach the
+    // key. Keyed as the separate spelling, so the two forms share entries.
+    if (StartsWith(arg, "-x") && arg.size() > 2) {
+      explicit_x = arg.substr(2);
+      result.base_args.push_back(arg);
+      result.key_args.push_back("-x");
+      result.key_args.push_back(explicit_x);
+      continue;
+    }
 
     if (StartsWith(arg, "-g") && arg != "-g0") result.generates_debug_info = true;
 

@@ -3967,6 +3967,23 @@ void TestCompilerArgs() {
   auto forced = args::Parse({"gcc", "-x", "c++", "-c", "f.c", "-o", "f.o"});
   Check(forced.language == args::Language::kCxx, "-x overrides the extension");
 
+  // The joined spelling overrides it the same way, and keys as the separate one.
+  auto joined = args::Parse({"gcc", "-xc++", "-c", "f.c", "-o", "f.o"});
+  Check(joined.language == args::Language::kCxx, "joined -xc++ overrides the extension");
+  CheckEq(util::Join(joined.key_args, " "), util::Join(forced.key_args, " "),
+          "joined and separate -x produce the same key arguments");
+  Check(std::find(joined.base_args.begin(), joined.base_args.end(), "-xc++") !=
+            joined.base_args.end(),
+        "joined -x is passed to the compiler as written");
+  // -xassembler on a .S file: gcc -E prints nothing, so caching it as
+  // assembler-with-cpp would key on an empty text and serve a stale object.
+  Check(!args::Parse({"gcc", "-x", "assembler", "-c", "a.S", "-o", "a.o"}).cacheable(),
+        "-x assembler on a .S file is uncacheable");
+  Check(!args::Parse({"gcc", "-xassembler", "-c", "a.S", "-o", "a.o"}).cacheable(),
+        "joined -xassembler on a .S file is uncacheable");
+  Check(args::Parse({"g++", "-xc++-header", "-c", "h.h", "-o", "h.h.gch"}).produces_pch,
+        "joined -xc++-header builds a PCH");
+
   Check(args::Parse({"g++", "-c", "-g", "f.cc", "-o", "f.o"}).generates_debug_info,
         "detects -g");
 }

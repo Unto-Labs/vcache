@@ -176,6 +176,10 @@ struct CxxTraceFilter {
   // names directly in one of those directories is dropped.
   std::vector<std::string> search_path_dirs;
   std::vector<std::string> search_path_names;
+  // What the compile writes outside the scratch directory: gcc writes a split
+  // compile's .dwo where the plain compile would, and probes and opens it on
+  // the way. It is an output, so it must not become an input of the state.
+  std::vector<std::string> outputs;
 };
 
 // The absolute directories on `search_path` (PATH's format).

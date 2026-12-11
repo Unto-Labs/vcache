@@ -350,12 +350,13 @@ absent, which is usually the whole answer.
 
 ## Flags that write a second output file
 
-A cache entry holds the object and the dependency file, and nothing else. Some
-flags make the compiler write a *companion* file next to the object — coverage
-notes, split debug info, a compilation-database fragment — and replaying such
-an entry would return a correct object while that companion silently never
-appeared. The build looks successful; the breakage shows up later and somewhere
-else, when gcov finds no data or a debugger cannot resolve any DWARF.
+A cache entry holds the object, the dependency file and, for split DWARF, the
+`.dwo` ([below](#split-dwarf)), and nothing else. Some flags make the compiler
+write another *companion* file next to the object — coverage notes, a
+compilation-database fragment — and replaying such an entry would return a
+correct object while that companion silently never appeared. The build looks
+successful; the breakage shows up later and somewhere else, when gcov finds no
+data or a tool finds a fragment missing.
 
 vcache therefore declines to cache them, reporting `second output file` as the
 uncacheable reason:
@@ -363,7 +364,6 @@ uncacheable reason:
 | Flag | Companion file |
 | --- | --- |
 | `--coverage`, `-ftest-coverage`, `-fprofile-arcs` | `.gcno` |
-| `-gsplit-dwarf`, `-gsplit-dwarf=split` | `.dwo` |
 | `-fstack-usage` | `.su` |
 | `-fcallgraph-info` | `.ci` |
 | `-fdump-*` | gcc dump files |
@@ -374,9 +374,48 @@ uncacheable reason:
 | `-gen-cdb-fragment-path DIR` | cdb fragments |
 | `-fabsent-deps=FILE` (an out-of-tree gcc and clang patch) | paths probed and not found |
 
-`-gsplit-dwarf=single` is deliberately **not** in that list: it keeps the debug
-sections inside the object, so there is no companion file and nothing to lose.
-That is checked against clang rather than inferred from the flag's name.
+### Split DWARF
+
+`-gsplit-dwarf` (or `-gsplit-dwarf=split`) is cached with its `.dwo`: the entry
+holds both, and a hit writes the `.dwo` first, then the object. The last of
+`-gsplit-dwarf`, `-gsplit-dwarf=single` and `-gno-split-dwarf` decides;
+`-gsplit-dwarf=single` keeps the debug sections inside the object and writes no
+`.dwo`. Whether a split compile writes one also depends on the driver and the
+other flags (gcc writes a stub even at `-g0`, clang none), so the entry holds
+whatever the compile wrote.
+
+The object records its `.dwo` by name: `-o` as spelled, extension replaced
+(`-o CMakeFiles/t.dir/a.cc.o` records `CMakeFiles/t.dir/a.cc.dwo`). Prefix maps
+do not rewrite that name, so it goes into the key as typed:
+
+- A relative `-o`, as CMake, ninja and kbuild write it, is the same in every
+  checkout, and split compiles share entries across checkouts like any other.
+- An absolute `-o` names each checkout's own `.dwo`, so its entries hit only in
+  that checkout.
+
+vcache compiles to a temporary and gives the `.dwo` the caller's name: through
+`-Xclang -split-dwarf-file` and `-split-dwarf-output` with clang, and through
+`-dumpdir`, `-dumpbase` and `-dumpbase-ext` with gcc 11 and later, which then
+writes the `.dwo` in place. It declines, as `second output file`, gcc before
+11, `-S`, a PCH, a compile without `-o`, an `-o` whose file name starts or ends
+with a dot, and clang's `-working-directory`. A caller's own `-dumpdir`,
+`-dumpbase`, `-dumpbase-ext` or `-Xclang -split-dwarf-*` is an
+`unsupported flag`.
+
+**Finding the `.dwo` in a debugger.** The object's compilation directory is
+canonical and the `.dwo` name is relative to it, so a debugger finds the `.dwo`
+only when run from the build directory, or for an executable in the build root.
+Elsewhere, name the build directory before the debugger reads the program:
+
+```
+gdb -iex "set debug-file-directory /usr/lib/debug:/home/you/proj/build" prog
+(lldb) settings set target.debug-file-search-paths /home/you/proj/build
+```
+
+In gdb the setting must come from `-iex` or a home init file: given with `-ex`,
+or in a `./.gdbinit`, it runs after the symbols are read, and `substitute-path`
+does not apply to `.dwo` lookup. `dwp -e prog` resolves the names the same way
+and fails; give `dwp` the `.dwo` files instead.
 
 ## Root mapping
 

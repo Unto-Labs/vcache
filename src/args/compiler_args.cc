@@ -55,11 +55,6 @@ bool IsSideOutputFlag(std::string_view arg) {
       StartsWith(arg, "-fdump-")) {
     return true;
   }
-  // Split DWARF puts the debug info in a companion .dwo, so a replayed object
-  // would reference debug info that was never written. Only the splitting
-  // forms: -gsplit-dwarf=single keeps the sections inside the object and is
-  // perfectly cacheable, which is verified rather than assumed.
-  if (arg == "-gsplit-dwarf" || arg == "-gsplit-dwarf=split") return true;
   // clang: -ftime-trace writes <output>.json, and the optimization-record
   // flags write a .opt.yaml.
   if (arg == "-ftime-trace" || StartsWith(arg, "-ftime-trace=") ||
@@ -438,6 +433,7 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
   std::string dep_target_flagged;
   bool saw_dep_output_flag = false;   // -MD/-MMD: depfile is a side output
   bool saw_dep_only_flag = false;     // -M/-MM: dependencies replace compilation
+  bool split_dwarf = false;
   std::vector<core::Decision> pending_uncacheable;
 
   for (size_t i = 1; i < result.argv.size(); ++i) {
@@ -543,6 +539,22 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
     }
 
     if (StartsWith(arg, "-g") && arg != "-g0") result.generates_debug_info = true;
+    // The last of these wins in both drivers.
+    if (arg == "-gsplit-dwarf" || arg == "-gsplit-dwarf=split") split_dwarf = true;
+    if (arg == "-gsplit-dwarf=single" || arg == "-gno-split-dwarf") split_dwarf = false;
+
+    // gcc derives every auxiliary output name, the .dwo's included, from
+    // these. vcache passes them itself to name a split compile's .dwo while
+    // the object goes to a temporary, so a caller's own would contradict it.
+    if (StartsWith(arg, "-dumpdir") || StartsWith(arg, "-dumpbase")) {
+      pending_uncacheable.emplace_back(core::Reason::kUnsupportedFlag, arg);
+      result.base_args.push_back(arg);
+      if ((arg == "-dumpdir" || arg == "-dumpbase" || arg == "-dumpbase-ext") &&
+          i + 1 < result.argv.size()) {
+        result.base_args.push_back(result.argv[++i]);
+      }
+      continue;
+    }
 
     if (IsNativeTargetFlag(arg)) {
       result.native_flags.push_back(arg);
@@ -606,6 +618,15 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
     if (arg == "-Xclang" && i + 1 < result.argv.size() &&
         result.argv[i + 1] == "-fno-pch-timestamp") {
       result.pch_timestamp_disabled = true;
+    }
+    // The cc1 options vcache uses to name a split compile's .dwo apart from
+    // where it is written.
+    if (arg == "-Xclang" && i + 1 < result.argv.size() &&
+        StartsWith(result.argv[i + 1], "-split-dwarf")) {
+      pending_uncacheable.emplace_back(core::Reason::kUnsupportedFlag, result.argv[i + 1]);
+      result.base_args.push_back(arg);
+      result.base_args.push_back(result.argv[++i]);
+      continue;
     }
     if (arg == "-Xclang" && i + 1 < result.argv.size() &&
         result.argv[i + 1] == "-fno-validate-pch") {
@@ -734,6 +755,26 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
     return result;
   }
 
+  if (split_dwarf) {
+    // -S writes the .dwo sections into the assembly (gcc) or an empty .dwo
+    // (clang), and the compiler's default -o name differs between drivers.
+    std::optional<OutputNameParts> parts;
+    if (result.assemble_only) {
+      result.uncacheable = core::Decision(core::Reason::kSecondOutputFile, "-gsplit-dwarf -S");
+    } else if (result.produces_pch) {
+      result.uncacheable = core::Decision(core::Reason::kSecondOutputFile, "-gsplit-dwarf PCH");
+    } else if (result.output.empty()) {
+      result.uncacheable = core::Decision(core::Reason::kNoOutputFlag, result.source);
+    } else if (!(parts = SplitOutputName(result.output))) {
+      result.uncacheable =
+          core::Decision(core::Reason::kSecondOutputFile, "-gsplit-dwarf -o " + result.output);
+    }
+    if (!result.cacheable()) return result;
+    result.dwo_name = parts->dir +
+                      parts->base.substr(0, parts->base.size() - parts->extension.size()) +
+                      ".dwo";
+  }
+
   if (result.produces_pch) {
     // Only -c builds a PCH; what a header under -S writes is left to the
     // compiler.
@@ -773,6 +814,23 @@ CompilerArgs Parse(const std::vector<std::string>& raw_argv) {
   result.key_args.push_back("--vcache-lang=" + LanguageName(result.language));
 
   return result;
+}
+
+std::optional<OutputNameParts> SplitOutputName(const std::string& output) {
+  OutputNameParts parts;
+  const size_t slash = output.rfind('/');
+  if (slash != std::string::npos) {
+    parts.dir = output.substr(0, slash + 1);
+    parts.base = output.substr(slash + 1);
+  } else {
+    parts.base = output;
+  }
+  if (parts.base.empty() || parts.base.front() == '.' || parts.base.back() == '.') {
+    return std::nullopt;
+  }
+  const size_t dot = parts.base.rfind('.');
+  if (dot != std::string::npos) parts.extension = parts.base.substr(dot);
+  return parts;
 }
 
 }  // namespace vcache::args

@@ -3632,6 +3632,17 @@ void TestSha256() {
 
 void TestCompilerBannerMark() {
   Section("compiler banner: the absent-deps token is read and fingerprinted");
+  CheckEq(std::to_string(core::GccMajorVersion(
+              "Using built-in specs.\nCOLLECT_GCC=gcc\nThread model: posix\n"
+              "gcc version 16.2.1 20261029 (Red Hat 16.2.1-3) (GCC) \n")),
+          "16", "gcc's major version is read from its banner");
+  CheckEq(std::to_string(core::GccMajorVersion("gcc version 4.8.5 20150623 (Red Hat 4.8.5-44)\n")),
+          "4", "an old gcc's single-digit major version");
+  CheckEq(std::to_string(core::GccMajorVersion(
+              "clang version 22.1.8 (Fedora 22.1.8-4.fc44)\nTarget: x86_64-redhat-linux-gnu\n")),
+          "0", "a clang banner names no gcc version");
+  CheckEq(std::to_string(core::GccMajorVersion("Configured with: gcc version 9 --x\n")), "0",
+          "only a line starting with the version counts");
   CheckEq(std::to_string(core::AbsentDepsVersion("gcc version 16.1.0 (GCC) absent-deps-1\n")),
           "1", "gcc's token gives its version");
   CheckEq(std::to_string(core::AbsentDepsVersion(
@@ -4014,8 +4025,6 @@ void TestClangArgs() {
       {{"-MJ", "frag.json"}, "-MJ (compilation database fragment)"},
       {{"-serialize-diagnostics", "a.dia"}, "-serialize-diagnostics (.dia)"},
       {{"-gen-cdb-fragment-path", "/tmp/cdb"}, "-gen-cdb-fragment-path"},
-      {{"-gsplit-dwarf"}, "-gsplit-dwarf (.dwo)"},
-      {{"-gsplit-dwarf=split"}, "-gsplit-dwarf=split (.dwo)"},
       {{"-fabsent-deps=a.absent"}, "-fabsent-deps=FILE (the paths probed and not found)"},
   };
   for (const Case& c : side_outputs) {
@@ -4036,6 +4045,88 @@ void TestClangArgs() {
   auto single = args::Parse(
       {"clang", "-g", "-gsplit-dwarf=single", "-c", "a.c", "-o", "a.o"});
   Check(single.cacheable(), "-gsplit-dwarf=single stays cacheable");
+  CheckEq(single.dwo_name, "", "-gsplit-dwarf=single has no .dwo");
+
+  // Split DWARF is cached with its .dwo. The object records the .dwo's name as
+  // -o spelled it, extension replaced, so the parse must derive exactly that.
+  struct DwoCase {
+    std::vector<std::string> argv;
+    const char* dwo_name;
+    const char* what;
+  };
+  const std::vector<DwoCase> dwo_cases = {
+      {{"clang", "-g", "-gsplit-dwarf", "-c", "a.c", "-o", "CMakeFiles/t.dir/a.c.o"},
+       "CMakeFiles/t.dir/a.c.dwo", "a CMake object path"},
+      {{"gcc", "-g", "-gsplit-dwarf=split", "-c", "a.c", "-o", "noext"}, "noext.dwo",
+       "an -o with no directory and no extension"},
+      {{"gcc", "-g", "-gsplit-dwarf", "-c", "a.c", "-o", "/abs/b.dir/x.o"}, "/abs/b.dir/x.dwo",
+       "an absolute -o under a directory with a dot"},
+      {{"gcc", "-g", "-gsplit-dwarf", "-c", "a.c", "-o", "./obj//a.o"}, "./obj//a.dwo",
+       "-o as spelled, ./ and // kept"},
+      {{"clang", "-gsplit-dwarf", "-g", "-c", "a.c", "-oobj/j.o"}, "obj/j.dwo", "a joined -o"},
+      {{"gcc", "-g", "-gno-split-dwarf", "-gsplit-dwarf", "-c", "a.c", "-o", "a.o"}, "a.dwo",
+       "-gsplit-dwarf after -gno-split-dwarf"},
+  };
+  for (const DwoCase& c : dwo_cases) {
+    auto parsed = args::Parse(c.argv);
+    Check(parsed.cacheable(), std::string("caches split DWARF with ") + c.what);
+    CheckEq(parsed.dwo_name, c.dwo_name, std::string("the .dwo name for ") + c.what);
+  }
+  auto split = args::Parse({"clang", "-g", "-gsplit-dwarf", "-c", "a.c", "-o", "a.o"});
+  Check(std::find(split.key_args.begin(), split.key_args.end(), "-gsplit-dwarf") !=
+            split.key_args.end(),
+        "-gsplit-dwarf is part of the key");
+
+  // The last of the split flags wins, in both drivers.
+  for (const char* last : {"-gno-split-dwarf", "-gsplit-dwarf=single"}) {
+    auto parsed = args::Parse({"clang", "-g", "-gsplit-dwarf", last, "-c", "a.c", "-o", "a.o"});
+    Check(parsed.cacheable(), std::string("-gsplit-dwarf then ") + last + " is cacheable");
+    CheckEq(parsed.dwo_name, "", std::string("-gsplit-dwarf then ") + last + " writes no .dwo");
+  }
+
+  // Shapes whose .dwo vcache cannot name or would not reproduce.
+  const std::vector<Case> dwo_refusals = {
+      {{"-S", "-o", "a.s"}, "-S (the .dwo goes into the assembly or is empty)"},
+      {{"-c"}, "no -o (gcc and clang name the default .dwo differently)"},
+      {{"-c", "-o", "obj/.hidden"}, "an -o whose base starts with a dot"},
+      {{"-c", "-o", "obj/a."}, "an -o whose base ends with a dot"},
+      {{"-c", "-x", "c++-header", "-o", "a.h.gch"}, "a PCH build"},
+  };
+  for (const Case& c : dwo_refusals) {
+    std::vector<std::string> argv = {"gcc", "-g", "-gsplit-dwarf", "a.c"};
+    argv.insert(argv.end(), c.extra.begin(), c.extra.end());
+    Check(!args::Parse(argv).cacheable(), std::string("split DWARF declines ") + c.what);
+  }
+
+  // vcache names the .dwo with these itself; the caller's would contradict it.
+  // Declined with or without split DWARF, each value consumed.
+  const std::vector<Case> dump_flags = {
+      {{"-dumpdir", "obj/"}, "-dumpdir"},
+      {{"-dumpbase", "x.o"}, "-dumpbase"},
+      {{"-dumpbase-ext", ".o"}, "-dumpbase-ext"},
+      {{"-Xclang", "-split-dwarf-file", "-Xclang", "x.dwo"}, "-Xclang -split-dwarf-file"},
+      {{"-Xclang", "-split-dwarf-output", "-Xclang", "x.dwo"}, "-Xclang -split-dwarf-output"},
+  };
+  for (const Case& c : dump_flags) {
+    std::vector<std::string> argv = {"gcc", "-g", "-c", "a.c", "-o", "a.o"};
+    argv.insert(argv.end(), c.extra.begin(), c.extra.end());
+    auto parsed = args::Parse(argv);
+    Check(!parsed.cacheable(), std::string("declines ") + c.what);
+    Check(parsed.uncacheable && parsed.uncacheable->reason == core::Reason::kUnsupportedFlag,
+          std::string(c.what) + " is an unsupported flag, not a second input");
+    CheckEq(parsed.source, "a.c", std::string(c.what) + "'s value is not a source file");
+  }
+
+  auto parts = args::SplitOutputName("obj/m.c.o");
+  Check(parts.has_value(), "obj/m.c.o splits");
+  if (parts) {
+    CheckEq(parts->dir, "obj/", "the directory keeps its slash");
+    CheckEq(parts->base, "m.c.o", "the base is the last component");
+    CheckEq(parts->extension, ".o", "the extension is the last dot's");
+  }
+  auto bare = args::SplitOutputName("noext");
+  Check(bare && bare->dir.empty() && bare->extension.empty(),
+        "an -o with no directory or extension has neither");
 
   // A plain clang compile with none of the above is still perfectly cacheable;
   // the checks above must not have made clang uncacheable in general.

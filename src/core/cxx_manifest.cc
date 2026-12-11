@@ -427,6 +427,7 @@ CxxTraceFilter NormalFilter(const CxxTraceFilter& filter) {
   normal.compiler_dirs = NormalAll(filter.compiler_dirs);
   normal.include_dirs = NormalAll(filter.include_dirs);
   normal.search_path_dirs = NormalAll(filter.search_path_dirs);
+  normal.outputs = NormalAll(filter.outputs);
   return normal;
 }
 
@@ -438,7 +439,10 @@ bool IsNoiseUnderNormalFilter(const std::string& path, const std::string& normal
                               const CxxTraceFilter& filter) {
   if (IsIgnoredPath(path) || IsIgnoredPath(normal)) return true;
   if (normal == filter.tracer) return true;
-  if (Contains(filter.keyed_pchs, normal) || Contains(filter.compiler_files, normal)) return true;
+  if (Contains(filter.keyed_pchs, normal) || Contains(filter.compiler_files, normal) ||
+      Contains(filter.outputs, normal)) {
+    return true;
+  }
   if (!filter.scratch_dir.empty() && InNormalDir(normal, filter.scratch_dir)) return true;
   return InAnyNormalDir(normal, filter.compiler_dirs) &&
          !InAnyNormalDir(normal, filter.include_dirs);

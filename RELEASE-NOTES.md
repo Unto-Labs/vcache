@@ -2,6 +2,35 @@
 
 Each release is also described in its annotated tag (`git tag -n99 vX.Y.Z`).
 
+## 2.1.0
+
+A minor release. No existing cache key changes, so 2.0.x entries keep serving.
+The daemon protocol stays at version 2 and the daemon handshake is unchanged,
+so 2.0.x and 2.1.0 clients and daemons serve each other.
+
+New:
+
+- **Split DWARF is cached.** `-gsplit-dwarf` (and `-gsplit-dwarf=split`) used
+  to be declined as a `second output file`. The entry now holds the `.dwo`
+  beside the object, and a hit writes the `.dwo` first, then the object.
+  - The object records its `.dwo` by the name `-o` spelled, so that name joins
+    the key as typed. A relative `-o`, as CMake, ninja and kbuild write it,
+    still shares entries across checkouts; an absolute `-o` hits only in its
+    own checkout.
+  - Supported with clang and with gcc 11 or later. Still declined: gcc before
+    11, `-S`, a PCH, a compile without `-o`, and clang's `-working-directory`.
+  - Older vcache versions decline split DWARF before computing a key, so they
+    never look these entries up.
+  - `docs/configuration.md` explains how to point gdb and lldb at the `.dwo`
+    files.
+
+Fixes:
+
+- **Escaped colons survive a depfile round trip.** The depfile parser reads
+  `\:` as a colon inside a path, but rendering wrote the colon back bare, so a
+  depfile naming such a path did not parse again. Colons are now escaped. An
+  entry stored before the fix does not parse, so a hit on it recompiles.
+
 ## 2.0.3
 
 A patch release. Cache keys and the manifest format are unchanged, so 2.0.0

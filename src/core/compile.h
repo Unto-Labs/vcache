@@ -32,7 +32,15 @@ struct CompilerId {
   // stock compiler's but its dependency output is not (it names the PCH a
   // compile read), so the token stays in the fingerprint.
   int absent_deps_version = 0;
+
+  // gcc's major version from the banner, 0 for clang or when unknown. gcc
+  // before 11 has no -dumpbase-ext and names auxiliary outputs differently, so
+  // a split-DWARF compile cannot be given its .dwo name there.
+  int gcc_major = 0;
 };
+
+// The major version of a `gcc version N.M.P` banner line, 0 without one.
+int GccMajorVersion(std::string_view banner);
 
 // The version of `banner`'s `absent-deps-<n>` token, 0 when there is none.
 int AbsentDepsVersion(std::string_view banner);

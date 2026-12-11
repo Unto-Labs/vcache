@@ -3866,27 +3866,8 @@ if command -v clang >/dev/null 2>&1; then
     ok "replayed clang depfile contains no canonical paths"
   fi
 
-  # Split DWARF writes the debug info to a companion .dwo. Caching the object
-  # alone leaves it referencing debug info that was never written -- and the
-  # object still links, so nothing complains until someone opens a debugger.
-  reset_cache
-  ( cd "$WORK/clang-a" && VCACHE_ROOTS="$WORK/clang-a=proj" \
-      "$VCACHE" clang -g -gsplit-dwarf -c src/warn.c -o "$WORK/sd1.o" ) 2>/dev/null
-  check "clang -gsplit-dwarf is not cached" "$(uncacheable)" "1"
-  rm -f "$WORK/sd1.dwo" "$WORK/clang-a/warn.dwo"
-  ( cd "$WORK/clang-a" && VCACHE_ROOTS="$WORK/clang-a=proj" \
-      "$VCACHE" clang -g -gsplit-dwarf -c src/warn.c -o "$WORK/sd1.o" ) 2>/dev/null
-  if [[ "$(uname -s)" == Darwin ]]; then
-    # Mach-O has no .dwo: clang accepts -gsplit-dwarf and emits nothing beside
-    # the object, so there is no companion file to assert. Declining to cache
-    # it is still the right answer and is checked above.
-    skipped "split DWARF writes no companion file on Mach-O"
-  else
-    check "and a second compile still writes the .dwo" \
-      "$([[ -f "$WORK/sd1.dwo" || -f "$WORK/clang-a/warn.dwo" ]] && echo yes)" "yes"
-  fi
-
   # The embedding variant has no companion file, so it must stay cacheable.
+  # The splitting forms are section 16a.
   reset_cache
   ( cd "$WORK/clang-a" && VCACHE_ROOTS="$WORK/clang-a=proj" \
       "$VCACHE" clang -g -gsplit-dwarf=single -c src/warn.c -o "$WORK/sd2.o" ) 2>/dev/null
@@ -3982,6 +3963,164 @@ if command -v clang >/dev/null 2>&1; then
   fi
 else
   printf '  \033[33mSKIP\033[0m clang not installed\n'
+fi
+
+# --------------------------------------------------------------------------
+section "16a. Split DWARF: the .dwo is cached beside the object"
+
+# The object records its .dwo's name as -o spelled it, and prefix maps do not
+# rewrite it. CMake's relative object paths make that name the same in every
+# checkout, so these trees compile from build/ with a CMake-style -o.
+dwo_name_of() {
+  llvm-dwarfdump --debug-info "$1" 2>/dev/null |
+    grep -m1 -oE 'dwo_name[[:space:]]+\("[^"]*"\)' | sed 's/.*("\(.*\)")/\1/'
+}
+sd_compile() {  # $1 compiler, $2 tree, then the compiler's arguments
+  local cc=$1 tree=$2
+  shift 2
+  ( cd "$WORK/sd-$cc-$tree/build" && VCACHE_ROOTS="$WORK/sd-$cc-$tree=proj" \
+      "$VCACHE" "$cc" "$@" ) 2>/dev/null
+}
+split_dwarf_checks() {  # $1 compiler
+  local cc=$1 tree obj=CMakeFiles/m.dir/m.c.o dwo=CMakeFiles/m.dir/m.c.dwo
+  for tree in a b c; do
+    mkdir -p "$WORK/sd-$cc-$tree/build/CMakeFiles/m.dir"
+    printf 'struct S { int a; long b; };\nint f(struct S *s){return s->a*2;}\n' \
+      >"$WORK/sd-$cc-$tree/m.c"
+    printf 'int f( {\n' >"$WORK/sd-$cc-$tree/bad.c"
+  done
+  local a=$WORK/sd-$cc-a/build b=$WORK/sd-$cc-b/build c=$WORK/sd-$cc-c/build
+
+  reset_cache
+  # A .dwo left by an earlier build must be replaced, never stored as this one's.
+  printf 'stale\n' >"$a/$dwo"
+  sd_compile "$cc" a -g -gsplit-dwarf -O2 -c ../m.c -o "$obj"
+  check "$cc -gsplit-dwarf is cached" "$(uncacheable)/$(misses)" "0/1"
+  check "$cc: the miss replaces a stale .dwo" "$(grep -qx stale "$a/$dwo" || echo replaced)" \
+    "replaced"
+  check "$cc: no object names vcache's scratch directory" \
+    "$(grep -caF "$VCACHE_DIR" "$a/$obj")" "0"
+  sd_compile "$cc" b -g -gsplit-dwarf -O2 -c ../m.c -o "$obj"
+  check "$cc: a second checkout hits" "$(hits)" "1"
+  # The plain compile with vcache's prefix map is what both must match.
+  ( cd "$c" && "$cc" -g -gsplit-dwarf -O2 -ffile-prefix-map="$WORK/sd-$cc-c=/vcache/proj" \
+      -c ../m.c -o "$obj" ) 2>/dev/null
+  check "$cc: the miss's object is the plain compile's" \
+    "$(cmp -s "$a/$obj" "$c/$obj" && echo same)" "same"
+  check "$cc: the miss's .dwo is the plain compile's" \
+    "$(cmp -s "$a/$dwo" "$c/$dwo" && echo same)" "same"
+  check "$cc: the hit restores the same object" "$(cmp -s "$b/$obj" "$c/$obj" && echo same)" \
+    "same"
+  check "$cc: and the same .dwo" "$(cmp -s "$b/$dwo" "$c/$dwo" && echo same)" "same"
+  if command -v llvm-dwarfdump >/dev/null 2>&1; then
+    check "$cc: the object names its .dwo as -o spelled it" "$(dwo_name_of "$b/$obj")" "$dwo"
+  else
+    skipped "$cc: llvm-dwarfdump not installed; dwo_name not read"
+  fi
+
+  # A rebuild that lost the .dwo gets it back from the entry.
+  rm -f "$a/$dwo"
+  sd_compile "$cc" a -g -gsplit-dwarf -O2 -c ../m.c -o "$obj"
+  check "$cc: a rebuild hits" "$(hits)" "2"
+  check "$cc: and restores the .dwo" "$(cmp -s "$a/$dwo" "$c/$dwo" && echo same)" "same"
+
+  # The name is in the object, so another -o is another entry, and an absolute
+  # -o is a different name in every checkout.
+  sd_compile "$cc" a -g -gsplit-dwarf -O2 -c ../m.c -o CMakeFiles/m.dir/other.o
+  check "$cc: another -o name is another entry" "$(hits)/$(misses)" "2/2"
+  sd_compile "$cc" a -g -gsplit-dwarf -O2 -c ../m.c -o "$a/abs.o"
+  sd_compile "$cc" b -g -gsplit-dwarf -O2 -c ../m.c -o "$b/abs.o"
+  check "$cc: an absolute -o misses in another checkout" "$(hits)/$(misses)" "2/4"
+  check "$cc: and names that checkout's .dwo" \
+    "$(cmp -s "$a/abs.o" "$b/abs.o" && echo same || echo differs)" "differs"
+
+  # The last split flag wins: no .dwo is written, stored or restored.
+  sd_compile "$cc" a -g -gsplit-dwarf -gno-split-dwarf -c ../m.c -o nosplit.o
+  sd_compile "$cc" b -g -gsplit-dwarf -gno-split-dwarf -c ../m.c -o nosplit.o
+  check "$cc -gsplit-dwarf -gno-split-dwarf hits" "$(hits)" "3"
+  check "$cc: and leaves no .dwo in either checkout" \
+    "$(ls "$a/nosplit.dwo" "$b/nosplit.dwo" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+  # A failed compile leaves neither file, as the plain compile does.
+  sd_compile "$cc" a -g -gsplit-dwarf -c ../bad.c -o bad.o
+  check "$cc: a failed split compile leaves no object or .dwo" \
+    "$(ls "$a/bad.o" "$a/bad.dwo" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+  # Manifest mode: gcc writes the .dwo in the tree, where the tracer sees it
+  # probed and opened. As an input it would change under every compile.
+  reset_cache
+  rm -f "$a/$dwo" "$b/$dwo"
+  VCACHE_CXX_MANIFEST=1 sd_compile "$cc" a -g -gsplit-dwarf -O2 -c ../m.c -o "$obj"
+  VCACHE_CXX_MANIFEST=1 sd_compile "$cc" b -g -gsplit-dwarf -O2 -c ../m.c -o "$obj"
+  check "$cc: manifest mode hits a second checkout" "$(stat_of "manifest hits")" "1"
+  check "$cc: with the same .dwo" "$(cmp -s "$b/$dwo" "$c/$dwo" && echo same)" "same"
+  VCACHE_CXX_MANIFEST=1 sd_compile "$cc" b -g -gsplit-dwarf -O2 -c ../m.c \
+    -o CMakeFiles/m.dir/other.o
+  check "$cc: in manifest mode another -o name is another entry" "$(misses)" "2"
+  if command -v llvm-dwarfdump >/dev/null 2>&1; then
+    check "$cc: and names its own .dwo" "$(dwo_name_of "$b/CMakeFiles/m.dir/other.o")" \
+      "CMakeFiles/m.dir/other.dwo"
+  fi
+}
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  # Mach-O has no .dwo: -gsplit-dwarf writes nothing beside the object.
+  skipped "split DWARF writes no .dwo on Mach-O"
+else
+  if command -v gcc >/dev/null 2>&1 && ! cc_is_clang; then
+    if (( $(gcc -dumpversion | cut -d. -f1) >= 11 )); then
+      split_dwarf_checks gcc
+
+      # gcc writes the .dwo in place, where an earlier build's may be. A
+      # compile that writes none (here a wrapper dropping -gsplit-dwarf, as a
+      # driver that ignores it would) must not store that file as its own.
+      mkdir -p "$WORK/sd-mock" "$WORK/sd-gcc-a/build/none" "$WORK/sd-gcc-b/build/none"
+      cat >"$WORK/sd-mock/gcc-nodwo" <<'EOF'
+#!/bin/bash
+args=()
+for arg in "$@"; do [[ $arg == -gsplit-dwarf ]] || args+=("$arg"); done
+exec gcc "${args[@]}"
+EOF
+      chmod +x "$WORK/sd-mock/gcc-nodwo"
+      reset_cache
+      printf 'stale\n' >"$WORK/sd-gcc-a/build/none/m.dwo"
+      ( cd "$WORK/sd-gcc-a/build" && VCACHE_ROOTS="$WORK/sd-gcc-a=proj" \
+          "$VCACHE" "$WORK/sd-mock/gcc-nodwo" -g -gsplit-dwarf -c ../m.c -o none/m.o ) 2>/dev/null
+      ( cd "$WORK/sd-gcc-b/build" && VCACHE_ROOTS="$WORK/sd-gcc-b=proj" \
+          "$VCACHE" "$WORK/sd-mock/gcc-nodwo" -g -gsplit-dwarf -c ../m.c -o none/m.o ) 2>/dev/null
+      check "a gcc that writes no .dwo hits a second checkout" "$(hits)" "1"
+      check "and the stale .dwo it left alone is not restored there" \
+        "$([[ -e "$WORK/sd-gcc-b/build/none/m.dwo" ]] && echo restored || echo absent)" "absent"
+
+      # gcc before 11 has no -dumpbase-ext, so the .dwo cannot be named.
+      cat >"$WORK/sd-mock/gcc10" <<'EOF'
+#!/bin/bash
+if [[ $* == -v ]]; then
+  printf 'Using built-in specs.\nThread model: posix\ngcc version 10.2.1 20210130 (GCC)\n' >&2
+  exit 0
+fi
+exec gcc "$@"
+EOF
+      chmod +x "$WORK/sd-mock/gcc10"
+      reset_cache
+      ( cd "$WORK/sd-gcc-a/build" && VCACHE_ROOTS="$WORK/sd-gcc-a=proj" \
+          "$VCACHE" "$WORK/sd-mock/gcc10" -g -gsplit-dwarf -c ../m.c -o none/old.o ) 2>/dev/null
+      check "split DWARF under gcc before 11 is not cached" "$(uncacheable)" "1"
+    else
+      reset_cache
+      mkdir -p "$WORK/sd-old/build"
+      printf 'int f(int x){return x;}\n' >"$WORK/sd-old/m.c"
+      ( cd "$WORK/sd-old/build" && "$VCACHE" gcc -g -gsplit-dwarf -c ../m.c -o m.o ) 2>/dev/null
+      check "gcc before 11 cannot name the .dwo: not cached" "$(uncacheable)" "1"
+    fi
+  else
+    skipped "gcc not installed"
+  fi
+  if command -v clang >/dev/null 2>&1; then
+    split_dwarf_checks clang
+  else
+    skipped "clang not installed"
+  fi
 fi
 
 # --------------------------------------------------------------------------

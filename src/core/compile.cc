@@ -64,6 +64,21 @@ std::string EnvOr(const char* name, const std::string& fallback) {
 // The patch prints its token after the version, on the line that reports it.
 // Elsewhere in the banner the same text can be part of a configure flag or a
 // path, and says nothing about the driver.
+int GccMajorVersion(std::string_view banner) {
+  static constexpr std::string_view kMark = "gcc version ";
+  for (const std::string& line : util::Split(banner, '\n', /*skip_empty=*/true)) {
+    if (!util::StartsWith(line, kMark)) continue;
+    int major = 0;
+    for (size_t at = kMark.size();
+         at < line.size() && std::isdigit(static_cast<unsigned char>(line[at])); ++at) {
+      major = major * 10 + (line[at] - '0');
+      if (major > 1000) return 0;
+    }
+    return major;
+  }
+  return 0;
+}
+
 int AbsentDepsVersion(std::string_view banner) {
   static constexpr std::string_view kVersionWord = "version ";
   static constexpr std::string_view kMark = "absent-deps-";
@@ -174,7 +189,8 @@ std::vector<std::string> BuildCompileCommand(const args::CompilerArgs& parsed,
                                              const std::string& output,
                                              const std::string& depfile,
                                              bool add_md = false,
-                                             const std::string& absent_list_path = "") {
+                                             const std::string& absent_list_path = "",
+                                             const std::vector<std::string>& dwo_naming_args = {}) {
   std::vector<std::string> cmd;
   cmd.push_back(parsed.compiler);
   for (const std::string& arg : parsed.base_args) cmd.push_back(arg);
@@ -204,11 +220,61 @@ std::vector<std::string> BuildCompileCommand(const args::CompilerArgs& parsed,
     }
   }
   if (!absent_list_path.empty()) cmd.push_back("-fabsent-deps=" + absent_list_path);
+  for (const std::string& arg : dwo_naming_args) cmd.push_back(arg);
   cmd.push_back("-o");
   cmd.push_back(output);
   cmd.push_back(parsed.source);
   return cmd;
 }
+
+// A split-DWARF object records its .dwo's name, which the driver derives from
+// -o. These flags give a compile writing its object to a temporary the name the
+// caller's -o would, so the object matches the plain compile byte for byte.
+// clang takes the recorded name and the written path apart, so its .dwo goes to
+// `clang_dwo_output`; gcc derives both from one set of flags, so its .dwo is
+// written where the plain compile writes it.
+std::vector<std::string> DwoNamingArgs(const args::CompilerArgs& parsed,
+                                       const CompilerId& compiler_id,
+                                       const std::string& clang_dwo_output) {
+  if (parsed.dwo_name.empty()) return {};
+  if (compiler_id.is_clang) {
+    return {"-Xclang", "-split-dwarf-file",   "-Xclang", parsed.dwo_name,
+            "-Xclang", "-split-dwarf-output", "-Xclang", clang_dwo_output};
+  }
+  const std::optional<args::OutputNameParts> parts = args::SplitOutputName(parsed.output);
+  if (!parts) return {};
+  std::vector<std::string> out = {"-dumpdir", parts->dir, "-dumpbase", parts->base};
+  if (!parts->extension.empty()) {
+    out.push_back("-dumpbase-ext");
+    out.push_back(parts->extension);
+  }
+  return out;
+}
+
+// What stat says about a file, to tell whether a compile wrote it: gcc writes a
+// split compile's .dwo in place, where a stale one from an earlier build may
+// already be.
+struct FileStamp {
+  bool exists = false;
+  dev_t device = 0;
+  ino_t inode = 0;
+  off_t size = 0;
+  int64_t mtime_ns = 0;
+};
+
+FileStamp StampFile(const std::string& path) {
+  struct stat st{};
+  if (::stat(path.c_str(), &st) != 0) return {};
+  return {true, st.st_dev, st.st_ino, st.st_size, util::FileMtime(path).value_or(0)};
+}
+
+bool SameStamp(const FileStamp& a, const FileStamp& b) {
+  return a.exists == b.exists && a.device == b.device && a.inode == b.inode &&
+         a.size == b.size && a.mtime_ns == b.mtime_ns;
+}
+
+// The name of the entry file holding a split compile's .dwo.
+constexpr std::string_view kDwoEntryFile = "split-dwarf.dwo";
 
 // The driver's -x value to probe a native target with. The predefined macro set
 // differs slightly between C and C++, so probe in the language being compiled.
@@ -346,6 +412,11 @@ std::string ComputeKey(const args::CompilerArgs& parsed, const RootMap& roots,
   for (const std::string& arg : parsed.key_args) {
     feed(roots.Canonicalize(arg));
   }
+  // Uncanonicalised: the object holds the name as -o spelled it.
+  if (!parsed.dwo_name.empty()) {
+    feed("split-dwarf-dwo-name");
+    feed(parsed.dwo_name);
+  }
 
   // A PCH records the absolute path of every input, even one named relatively,
   // and clang refuses to load it once one of them is missing, so it is reusable
@@ -434,6 +505,17 @@ bool MaterializeHit(const storage::Blob& blob, const args::CompilerArgs& parsed,
   const auto restore_started = std::chrono::steady_clock::now();
   size_t restored_files = 1;
   uint64_t restored_bytes = blob.object.size();
+  // Before the object, which names it: a build that sees the object takes the
+  // compile as done.
+  for (const storage::BlobFile& file : blob.files) {
+    if (file.name != kDwoEntryFile || parsed.dwo_name.empty()) continue;
+    if (!util::WriteFileAtomic(parsed.dwo_name, file.contents, /*durable=*/false)) {
+      VCACHE_LOG("hit: failed to write split DWARF file " + parsed.dwo_name);
+      return false;
+    }
+    ++restored_files;
+    restored_bytes += file.contents.size();
+  }
   if (!util::WriteFileAtomic(parsed.output, blob.object, /*durable=*/false)) {
     VCACHE_LOG("hit: failed to write object " + parsed.output);
     return false;
@@ -534,6 +616,7 @@ CompilerId ResolveCompilerId(const std::string& compiler,
   const std::optional<std::string> banner =
       CompilerBanner(compiler, real, info.size, info.mtime, cache_dir);
   if (banner) id.absent_deps_version = AbsentDepsVersion(*banner);
+  if (banner && !LooksLikeClang(*banner, real)) id.gcc_major = GccMajorVersion(*banner);
 
   if (check_mode == "mtime") {
     hash::Hasher hasher;
@@ -1084,6 +1167,11 @@ std::string ComputeCxxManifestKey(const args::CompilerArgs& parsed, const RootMa
   // line spelled it, so src/f.c and /abs/src/f.c in one directory differ.
   hasher.UpdateDelimited(roots.Canonicalize(parsed.source));
   hasher.UpdateDelimited(*source_digest);
+  // Uncanonicalised, as in ComputeKey: the object holds the name as typed.
+  if (!parsed.dwo_name.empty()) {
+    hasher.UpdateDelimited("split-dwarf-dwo-name");
+    hasher.UpdateDelimited(parsed.dwo_name);
+  }
   // A PCH loads only at the paths that built it, so ComputeKey keys a PCH build
   // on the raw cwd and argv; a manifest state names that key, and must not
   // hand a tree at another path the entry.
@@ -1369,6 +1457,7 @@ std::optional<CxxTraceInputs> ReadCxxManifestTrace(const std::string& trace_log,
   for (std::string& dir : CxxIncludeDirs(parsed, cwd)) include_dirs.push_back(std::move(dir));
   CxxTraceFilter filter;
   filter.scratch_dir = scratch_dir;
+  if (!parsed.dwo_name.empty()) filter.outputs.push_back(CxxAbsolutePath(cwd, parsed.dwo_name));
   filter.tracer = tracer;
   filter.keyed_pchs = keyed_pchs;
   filter.compiler_files = records.tools;
@@ -1462,6 +1551,7 @@ std::optional<CxxTraceInputs> ReadCxxAbsentList(const std::string& list_path,
   }
   CxxTraceFilter filter;
   filter.scratch_dir = scratch_dir;
+  if (!parsed.dwo_name.empty()) filter.outputs.push_back(CxxAbsolutePath(cwd, parsed.dwo_name));
   filter.keyed_pchs = keyed_pchs;
   // Without the include directories nothing tells the compiler's trees from
   // the include directories inside them, so nothing is dropped as its own.
@@ -1741,6 +1831,19 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
   if (PchCarriesTimestamps(parsed, compiler_id.is_clang)) {
     RecordDecision(cache_dir, {Reason::kPchWithTimestamps, parsed.output});
     return RunPassthrough(argv);
+  }
+
+  // The .dwo name is relative to where the driver resolves -o; under
+  // -working-directory that is not this process's cwd.
+  if (!parsed.dwo_name.empty()) {
+    const char* refusal = !compiler_id.is_clang && compiler_id.gcc_major < 11
+                              ? "-gsplit-dwarf before gcc 11"
+                          : SetsWorkingDirectory(parsed) ? "-gsplit-dwarf -working-directory"
+                                                         : nullptr;
+    if (refusal != nullptr) {
+      RecordDecision(cache_dir, {Reason::kSecondOutputFile, refusal});
+      return RunPassthrough(argv);
+    }
   }
 
   // -march=native and friends: resolve them to a concrete target fingerprint,
@@ -2059,9 +2162,13 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
   const std::string absent_list_path =
       records_manifest && manifest_tracer.empty() && list_available ? *temp_dir + "/absent"
                                                                      : "";
-  const std::vector<std::string> compile_cmd =
-      BuildCompileCommand(parsed, roots, tmp_output, add_md ? manifest_depfile : tmp_depfile,
-                          add_md, absent_list_path);
+  const std::string tmp_dwo = *temp_dir + "/out.dwo";
+  const std::string written_dwo = compiler_id.is_clang ? tmp_dwo : parsed.dwo_name;
+  const FileStamp dwo_before =
+      parsed.dwo_name.empty() || compiler_id.is_clang ? FileStamp{} : StampFile(written_dwo);
+  const std::vector<std::string> compile_cmd = BuildCompileCommand(
+      parsed, roots, tmp_output, add_md ? manifest_depfile : tmp_depfile, add_md,
+      absent_list_path, DwoNamingArgs(parsed, compiler_id, tmp_dwo));
   VCACHE_LOG("compile: " + util::Join(compile_cmd, " "));
 
   util::ProcOptions compile_options{.capture_stderr = true};
@@ -2120,6 +2227,22 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
       RecordCounter(cache_dir, Counter::kCompileFailed);
     }
     return compiled.exit_code;
+  }
+
+  // Whether a split compile writes a .dwo depends on the driver and the other
+  // flags (gcc writes a stub even at -g0, clang none at -g0 or -flto), so the
+  // entry records what this one did rather than what the flags predict.
+  bool dwo_written = false;
+  std::optional<std::string> dwo_bytes;
+  if (!parsed.dwo_name.empty()) {
+    const FileStamp dwo_after = StampFile(written_dwo);
+    dwo_written = dwo_after.exists && !SameStamp(dwo_before, dwo_after);
+    if (dwo_written) dwo_bytes = util::ReadFile(written_dwo);
+    // Placed before the object, which names it.
+    if (dwo_written && compiler_id.is_clang && !util::LinkOrCopy(tmp_dwo, parsed.dwo_name)) {
+      RecordDecision(cache_dir, {Reason::kOutputUnplaceable, parsed.dwo_name});
+      return RunPassthrough(argv);
+    }
   }
 
   if (!util::LinkOrCopy(tmp_output, parsed.output)) {
@@ -2213,8 +2336,10 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
   }
 
   // A depfile that failed to parse means the entry cannot be replayed
-  // faithfully, so skip storing rather than serve an incomplete result.
-  if (parsed.generates_deps && !parsed.depfile.empty() && !have_depfile) {
+  // faithfully, so skip storing rather than serve an incomplete result. The
+  // same goes for a .dwo that was written but cannot be read back.
+  if ((parsed.generates_deps && !parsed.depfile.empty() && !have_depfile) ||
+      (dwo_written && !dwo_bytes)) {
     RecordCounter(cache_dir, Counter::kStoreFailed);
     return compiled.exit_code;
   }
@@ -2224,6 +2349,9 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
   blob.depfile = std::move(canonical_depfile);
   blob.has_depfile = have_depfile;
   blob.stderr_text = roots.CanonicalizeText(compiled.stderr_data);
+  if (dwo_bytes) {
+    blob.files.push_back({std::string(kDwoEntryFile), std::move(*dwo_bytes), false});
+  }
   blob.meta = "compiler: " + compiler_id.description + "\n" +
               "language: " + args::LanguageName(parsed.language) + "\n" +
               "roots:\n" + roots.DebugString();

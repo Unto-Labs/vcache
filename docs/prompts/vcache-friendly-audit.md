@@ -82,8 +82,8 @@ one, and whether the build can drop it.
   `-fprofile-instr-use`, `-fauto-profile`), and `-MG`. `-MG` lets a dependency name a file that
   does not exist yet, which a manifest of file hashes cannot verify.
 - "second output file": flags that write a companion file, which a cache entry would not
-  restore: `--coverage`, `-ftest-coverage`, `-fprofile-arcs`, `-gsplit-dwarf`
-  (`-gsplit-dwarf=single` is cached), `-fstack-usage`, `-fcallgraph-info`, `-fdump-*`,
+  restore: `--coverage`, `-ftest-coverage`, `-fprofile-arcs`, `-fstack-usage`,
+  `-fcallgraph-info`, `-fdump-*`,
   `-ftime-trace`, `-fsave-optimization-record`, `-fopt-info...=FILE`, `-MJ`,
   `-serialize-diagnostics`. Use them only in the configurations that need them.
 - ".incbin": the string is somewhere in the preprocessed text. The assembler reads the file, so

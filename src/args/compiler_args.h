@@ -87,6 +87,12 @@ struct CompilerArgs {
   // to a temporary path that must not end up in the .d file.
   bool dep_target_explicit = false;
 
+  // Non-empty when split DWARF is in effect: the name the object records for
+  // its .dwo, which is -o as typed with the extension replaced. Prefix maps do
+  // not rewrite it, so it goes into the key as typed: a relative -o still
+  // shares entries between checkouts, an absolute one cannot.
+  std::string dwo_name;
+
   // Prefix-mapping flags the caller passed in. vcache owns path rewriting, so
   // these are removed from the command line it eventually runs.
   std::vector<std::string> incoming_prefix_maps;
@@ -139,6 +145,18 @@ struct CompilerArgs {
 // cannot handle is reported through CompilerArgs::uncacheable so the caller can
 // fall back to running the compiler directly.
 CompilerArgs Parse(const std::vector<std::string>& argv);
+
+// The pieces gcc derives auxiliary output names from: `-o obj/m.c.o` has dir
+// "obj/", base "m.c.o" and extension ".o". The directory keeps the caller's
+// spelling, as the .dwo name a split-DWARF object records does. nullopt for a
+// base that is empty, starts with a dot or ends with one, where gcc and clang
+// may not agree on the stem.
+struct OutputNameParts {
+  std::string dir;
+  std::string base;
+  std::string extension;
+};
+std::optional<OutputNameParts> SplitOutputName(const std::string& output);
 
 // Expands @file response-file arguments recursively. Returns false if a file
 // could not be read or nesting got implausibly deep.

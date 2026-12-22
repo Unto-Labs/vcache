@@ -330,6 +330,32 @@ section "1b. assembly and object output use separate entries"
 ) && ok "output kind cache separation" || bad "output kind cache separation"
 
 # --------------------------------------------------------------------------
+section "1c. joined -x is read like the separate spelling"
+
+# Under -xassembler, -E prints nothing. Had the joined spelling been left to the
+# extension, a.S would be keyed as assembler-with-cpp on that empty text, and an
+# edit to it would be answered with the object of the old source.
+(
+  FAIL=0
+  export VCACHE_CXX_MANIFEST=0 VCACHE_DAEMON=off
+  mkdir -p "$WORK/joined-x"
+  cd "$WORK/joined-x" || exit 1
+  export VCACHE_ROOTS="$PWD=proj"
+  reset_cache
+  for value in 1 2; do
+    printf '.data\n.byte %s\n' "$value" > a.S
+    "$VCACHE" gcc -xassembler -c a.S -o a.o
+    gcc -xassembler -c a.S -o expected.o
+    if cmp -s a.o expected.o; then
+      ok "joined -xassembler builds source $value"
+    else
+      bad "joined -xassembler builds source $value"
+    fi
+  done
+  [[ "$FAIL" == 0 ]]
+) && ok "joined -x" || bad "joined -x"
+
+# --------------------------------------------------------------------------
 section "2. out-of-tree builds (cwd differs, source tree does not)"
 
 reset_cache

@@ -1110,12 +1110,6 @@ std::string ComputeCxxManifestKey(const args::CompilerArgs& parsed, const RootMa
                                   const std::string& native_target, const std::string& cwd,
                                   const std::string& memo_dir,
                                   std::vector<std::string>* keyed_pchs) {
-  // -MMD leaves system headers out of the depfile, so a state recorded from it
-  // would not notice a system header changing.
-  if (UsesDependencyFlag(parsed, "-MMD")) {
-    VCACHE_LOG("cxx manifest: -MMD omits system headers; using the preprocessor");
-    return "";
-  }
   for (const char* name : kDependencyEnvVars) {
     if (std::getenv(name) != nullptr) {
       VCACHE_LOG(std::string("cxx manifest: ") + name + " is set; using the preprocessor");
@@ -1706,9 +1700,11 @@ CxxPreprocessRecording PlanCxxPreprocessRecording(const Config& config,
     run.declined = "the compiler changes its working directory";
     return run;
   }
-  // A miss records no state for such a compile either.
-  if (parsed.generates_deps && !UsesDependencyFlag(parsed, "-MD")) {
-    run.declined = "the compile writes no -MD dependency file";
+  // The run writes a depfile of vcache's own with -MD, whatever the compile
+  // asks for: it names the system headers that the compile's -MMD leaves out.
+  if (parsed.generates_deps && !UsesDependencyFlag(parsed, "-MD") &&
+      !UsesDependencyFlag(parsed, "-MMD")) {
+    run.declined = "the compile writes no -MD or -MMD dependency file";
     return run;
   }
   run.depfile = scratch_dir + "/pp.d";
@@ -2042,7 +2038,10 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
   // the PCH's header text needs compiles, and fails only under -E. Only an
   // error the compiler reported (status 1) qualifies; a tool that could not
   // run or crashed gets the original command line, as before.
-  const bool derive_key = pp.exit_code == 1 && !manifest_key.empty() && !config.read_only;
+  // With -MMD the compile's own depfile leaves system headers out, so it cannot
+  // give the key.
+  const bool derive_key = pp.exit_code == 1 && !manifest_key.empty() && !config.read_only &&
+                          !UsesDependencyFlag(parsed, "-MMD");
   const std::string pp_failure =
       pp.exit_code != 0
           ? "exit code " + std::to_string(pp.exit_code) + ": " + pp.stderr_data.substr(0, 512)
@@ -2274,7 +2273,19 @@ int RunCompile(const std::vector<std::string>& argv, const Config& config,
 
   RecordedInputs manifest_inputs;
   if (!manifest_key.empty()) {
-    if (manifest_depfile.empty()) {
+    if (UsesDependencyFlag(parsed, "-MMD")) {
+      // The compile's depfile leaves system headers out, so a state recorded
+      // from it would not notice one changing. The -E run's names them; it read
+      // the same files, or they changed since and the state is declined.
+      if (pp_recording) {
+        manifest_inputs = ReadCxxPreprocessorRunInputs(
+            *pp_recording, config, parsed, roots, compiler_id, cwd, cache_dir, memo_dir,
+            keyed_pchs, *temp_dir, started_ns);
+      } else {
+        manifest_inputs.declined = "-MMD omits system headers, and the preprocessor run was "
+                                   "not recorded";
+      }
+    } else if (manifest_depfile.empty()) {
       manifest_inputs.declined = "the compile writes no -MD dependency file";
     } else if (SetsWorkingDirectory(parsed)) {
       // clang's relative paths, in its depfile and its probes, are relative to

@@ -1039,7 +1039,9 @@ the preprocessed text or a key. The same rules decline it as decline a miss's
 state (below), and clang's `-working-directory` declines it too. The log says
 `cxx manifest: recorded a state from the preprocessor run`, and `--show-stats`
 counts it under `pp hits recorded`. On a preprocessor miss what the `-E` run
-saw is dropped; the compile records the state.
+saw is dropped; the compile records the state. With `-MMD` (kbuild's
+`-Wp,-MMD,<file>`) the compile's depfile leaves system headers out, so there
+the state comes from the `-E` run on a miss as well.
 
 | Setting | Meaning |
 | --- | --- |
@@ -1141,8 +1143,6 @@ the depfile, or from its list.
 Some compiles keep to the preprocessor, with a `cxx manifest:` log line that
 says why:
 
-- `-MMD`, which leaves system headers out of the depfile. kbuild's
-  `-Wp,-MMD,<file>` is the common case.
 - `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` in the environment: gcc
   writes that file from the preprocessor, which a manifest hit does not run.
 - `__DATE__`, `__TIME__` or `__TIMESTAMP__` on the command line, or in a file

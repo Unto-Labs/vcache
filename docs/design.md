@@ -155,10 +155,12 @@ command with no dependency flags gets `-MD -MF <scratch> -MT <output>` added;
 `-MD` writes the dependency list beside the object and changes nothing in it,
 which a test checks against the compiler run directly, and the scratch file is
 never stored, so the entry looks like one from an ordinary compile. `-MMD`
-omits system headers, so a command with it keeps to the preprocessor. So does a
-compile with `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` set: gcc writes
-that dependency file from the preprocessor, which a manifest hit never runs,
-and ignores the variable once `-MD` is on the command line.
+omits system headers, so a command with it records, on a miss too, from the
+`-E` run that computed its key: that run writes a depfile of vcache's own with
+`-MD`, as described below for a preprocessor hit. A compile with
+`DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` set keeps to the preprocessor:
+gcc writes that dependency file from the preprocessor, which a manifest hit
+never runs, and ignores the variable once `-MD` is on the command line.
 
 The second is a trace of the same compile. It runs with `vcache-fstrace.so`
 preloaded, as a link does, and the trace
@@ -327,13 +329,14 @@ same reading as a miss's, with the same declines: a time macro, a file changed
 after the lookup started, an unusable trace, ld.so refusing the preload, a gcc
 `__has_include` or unkeyed `.gch` from the depfile alone, clang's
 `-working-directory` (whose `-E` run then gets none of this), and a compile
-whose own dependency flags are not `-MD`. The `-E` run writes no object, so
+whose own dependency flags are neither `-MD` nor `-MMD`. The `-E` run writes no object, so
 there is no `.incbin` scan; the preprocessor key has already refused `.incbin`.
 The hit's stored depfile is never read: the tree that stored it may have used
 `-MMD`. clang's `-E` does not load a PCH but reads the header it was built
 from; the state then lists that header, which only narrows it, and the PCH is
 in the manifest key either way. On a preprocessor miss the `-E` run's depfile,
-trace and list are dropped, and the compile records the state as before. The
+trace and list are dropped, and the compile records the state as before, unless
+it was given `-MMD`. The
 log says `cxx manifest: recorded a state from the preprocessor run`, a decline
 says `cxx manifest: not recording: <reason>`, and `--show-stats` counts these
 hits under `pp hits recorded`. The cost is one preload and a few hundred trace

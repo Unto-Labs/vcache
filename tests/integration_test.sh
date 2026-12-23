@@ -5655,13 +5655,42 @@ l=$(mf_log 5); mf_compile "$WORK/mf-a" "$l" -MD -MF top.d
 check "restoring the header hits the first state" "$(manifest_hits)" "3"
 check "which is the second of two" "$(grep -c 'state 2 of 2; preprocessor skipped' "$l")" "1"
 
-# -MMD leaves system headers out of the depfile, so it is not recorded from.
-reset_cache
-l=$(mf_log mmd1); mf_compile "$WORK/mf-a" "$l" -MMD -MF top.d
-l=$(mf_log mmd2); mf_compile "$WORK/mf-a" "$l" -MMD -MF top.d
-check "-MMD still hits" "$(hits)" "1"
-check "through the preprocessor" "$(manifest_hits)" "0"
-check "and says why" "$(grep -c 'cxx manifest: -MMD omits system headers' "$l")" "1"
+# -MMD leaves system headers out of the compile's depfile, so the state comes
+# from the preprocessor run's own, which names them.
+for cc in gcc clang; do
+  if ! command -v "$cc" >/dev/null 2>&1; then
+    skipped "$cc: not installed"
+    continue
+  fi
+  for trace in 1 0; do
+    how="$cc -MMD, trace=$trace"
+    m="$WORK/mf-mmd-$cc-$trace"
+    mkdir -p "$m/sys" "$m/inc"
+    printf 'enum { kSys = 1 };\n' > "$m/sys/sys.h"
+    printf '#include <sys.h>\n' > "$m/inc/own.h"
+    printf '#include "own.h"\nint v(void) { return kSys; }\n' > "$m/t.c"
+    mmd() {  # $1 log
+      ( cd "$m" && VCACHE_ROOTS="$m=proj" VCACHE_LOG="$1" VCACHE_CXX_MANIFEST_TRACE=$trace \
+          "$VCACHE" "$cc" -O2 -isystem sys -I inc "-Wp,-MMD,t.d" -c t.c -o t.o ) 2>/dev/null
+    }
+    reset_cache
+    mmd "$(mf_log mmd1)"
+    rm -f "$m/t.d"
+    l=$(mf_log mmd2); mmd "$l"
+    check "$how: hits through the manifest" "$(manifest_hits)" "1"
+    check "$how: and no preprocessor ran" "$(grep -c '\] preprocess: ' "$l" || true)" "0"
+    check "$how: the depfile names the project's header" "$(grep -c 'inc/own.h' "$m/t.d")" "1"
+    check "$how: and still not the system one" "$(grep -c 'sys/sys.h' "$m/t.d" || true)" "0"
+    printf 'enum { kSys = 2 };\n' > "$m/sys/sys.h"
+    l=$(mf_log mmd3); mmd "$l"
+    check "$how: a system header edited misses" "$(misses)" "2"
+    check "$how: because the state names it" "$(grep -c 'rejected: .*sys/sys.h changed' "$l")" "1"
+    printf 'const char *s = __TIME__;\nenum { kSys = 3 };\n' > "$m/sys/sys.h"
+    l=$(mf_log mmd4); mmd "$l"
+    check "$how: a time macro in a system header is not recorded" \
+      "$(grep -c 'not recording: .*sys/sys.h uses __TIME__' "$l")" "1"
+  done
+done
 
 # Another worktree, named by its own root, verifies its own copies of the
 # files. Absolute joined -I paths are what CMake writes.

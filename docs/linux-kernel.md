@@ -85,6 +85,13 @@ would interact silently under gcc's last-match-wins rule. `strip` says vcache's
 mapping wins. An in-tree build never passes one, so the variable is harmless
 there and required as soon as you use `O=`.
 
+### Optional: skipping the preprocessor
+
+`export VCACHE_CXX_MANIFEST=1` lets a hit skip the preprocessor, which is most
+of what a hit costs here. Read
+[`cxx_manifest`](configuration.md#cxx_manifest) for what it gives up first. The
+numbers below are without it.
+
 ## What it buys
 
 Ubuntu's `/boot/config-7.0.0-30-generic` on a vanilla 7.0.12 tree, gcc 13.3,

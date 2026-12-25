@@ -398,7 +398,8 @@ void ApplyEnvironment(Config* config) {
       char* end = nullptr;
       errno = 0;
       const unsigned long long parsed = std::strtoull(value->c_str(), &end, 10);
-      if (!value->empty() && value->front() != '-' && end != value->c_str() &&
+      // strtoull skips leading whitespace before accepting a minus sign.
+      if (value->find('-') == std::string::npos && end != value->c_str() &&
           *end == '\0' && parsed > 0 && errno != ERANGE) {
         *destination = parsed;
       } else if (destination == &config->daemon.jobserver_min_jobs) {

@@ -7210,7 +7210,7 @@ void TestElasticJobserver() {
               }), "an invalid TOML jobserver floor warns and retains its default: " + value);
   }
   util::WriteFileAtomic(config_path, "[daemon]\njobserver_min_jobs = 3\n");
-  for (const std::string value : {"0", "-1", "bad", "18446744073709551616"}) {
+  for (const std::string value : {"0", "-1", " -1", "bad", "18446744073709551616"}) {
     ::setenv("VCACHE_DAEMON_JOBSERVER_MIN_JOBS", value.c_str(), 1);
     const auto invalid = core::LoadConfig();
     Check(invalid.daemon.jobserver_min_jobs == 3 && std::any_of(
@@ -7281,6 +7281,11 @@ void TestMemoryEstimates() {
   Check(core::LoadConfig().daemon.default_compile_kb == 77 &&
             core::LoadConfig().daemon.default_link_kb == 88,
         "zero and overflowing defaults leave the configured positive estimates");
+  ::setenv("VCACHE_DAEMON_DEFAULT_COMPILE_KB", " -1", 1);
+  ::setenv("VCACHE_DAEMON_DEFAULT_LINK_KB", "\t-2", 1);
+  const auto negative = core::LoadConfig();
+  Check(negative.daemon.default_compile_kb == 77 && negative.daemon.default_link_kb == 88,
+        "leading whitespace does not make negative admission estimates valid");
   for (const auto& [name, value] : saved) {
     if (value) ::setenv(name.c_str(), value->c_str(), 1);
     else ::unsetenv(name.c_str());

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1066,8 +1067,83 @@ bool ReportCacheMediaErrors(const std::vector<std::string>& errors,
   return !errors.empty();
 }
 
-RootMap BuildRootMap(const Config& config, std::vector<std::string>* warnings) {
-  RootMap roots = RootMap::FromSpecs(config.root_specs, warnings);
+namespace {
+
+// A gitfile points to the worktree's private directory; commondir is relative
+// to that directory, not to the checkout. Neither file requires running git.
+std::string ReadMarker(const std::string& path) {
+  struct stat st;
+  if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 8192) return {};
+  return util::TrimWhitespace(util::ReadFile(path).value_or(""));
+}
+
+std::string GitRootName(const std::string& dir) {
+  const std::string git = dir + "/.git";
+  if (util::IsDirectory(git)) return util::BaseName(dir);
+  const std::string marker = ReadMarker(git);
+  if (!util::StartsWith(marker, "gitdir: ")) return {};
+  namespace fs = std::filesystem;
+  const fs::path admin = fs::path(dir) / marker.substr(8);
+  const std::string common = ReadMarker(admin / "commondir");
+  if (common.empty()) return {};
+  const auto resolved = util::RealPath(admin / common);
+  if (!resolved || !util::IsDirectory(*resolved)) return {};
+  return util::BaseName(util::DirName(*resolved));
+}
+
+// Freeze the map before emitting compiler flags. Discovering more roots from
+// preprocessor output would rewrite paths the compiler never remapped.
+std::vector<std::string> DiscoverRoots(const std::vector<std::string>& command, bool map_cwd) {
+  std::vector<std::string> specs;
+  std::set<std::string> visited;
+  auto visit = [&](const std::string& path) {
+    std::string dir = util::AbsoluteLexical(path);
+    if (!util::IsDirectory(dir)) dir = util::DirName(dir);
+    for (; !dir.empty() && dir != "/"; dir = util::DirName(dir)) {
+      if (!visited.insert(dir).second) break;
+      if (dir.find('=') != std::string::npos) continue;  // Not representable in a prefix map.
+      const std::string tag = ReadMarker(dir + "/CACHEDIR.TAG");
+      if (util::StartsWith(tag, "Signature: 8a477f597d28d172789f06886806bc55\n"
+                                "# This file is a cache directory tag created by cargo.")) {
+        specs.push_back(dir + "=cargo-target");
+        break;
+      }
+      if (util::FileExists(dir + "/.git")) {
+        const std::string name = GitRootName(dir);
+        if (!name.empty()) specs.push_back(dir + "=" + name);
+        break;
+      }
+    }
+  };
+  if (map_cwd) visit(util::CurrentDir());
+  for (size_t i = 1; i < command.size(); ++i) {
+    const std::string& arg = command[i];
+    if (arg.starts_with('/')) {
+      visit(arg);
+    } else if (arg.starts_with("-I/") || arg.starts_with("-L/")) {
+      visit(arg.substr(2));
+    } else if (arg.starts_with("-isystem/")) {
+      visit(arg.substr(8));
+    } else if (arg.starts_with("--out-dir=") || arg.starts_with("--extern=") ||
+               arg.starts_with("-L") || arg.starts_with("-Cincremental=") ||
+               (command[i - 1] == "--extern" || command[i - 1] == "-L" ||
+                command[i - 1] == "-C")) {
+      const size_t pos = arg.find("=/");
+      if (pos != std::string::npos) visit(arg.substr(pos + 1));
+    }
+  }
+  return specs;
+}
+
+}  // namespace
+
+RootMap BuildRootMap(const Config& config, std::vector<std::string>* warnings,
+                     const std::vector<std::string>& command) {
+  std::vector<std::string> specs = config.root_specs;
+  if (std::erase(specs, "auto") != 0 && specs.empty()) {
+    specs = DiscoverRoots(command, config.map_cwd);
+  }
+  RootMap roots = RootMap::FromSpecs(specs, warnings);
   if (config.map_cwd) {
     const std::string cwd = util::CurrentDir();
     // DW_AT_comp_dir records the build directory. If it sits outside every

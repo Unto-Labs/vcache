@@ -585,7 +585,7 @@ int main(int argc, char** argv) {
     if (front.consumed < static_cast<size_t>(argc) &&
         std::string(argv[front.consumed]) == "--show-roots") {
       std::vector<std::string> warnings;
-      vcache::core::RootMap roots = vcache::core::BuildRootMap(config, &warnings);
+      vcache::core::RootMap roots = vcache::core::BuildRootMap(config, &warnings, {});
       ReportWarnings(warnings);
       for (const auto& root : roots.roots()) {
         std::printf("%s -> %s\n", root.path.c_str(), root.canonical.c_str());
@@ -612,7 +612,7 @@ int main(int argc, char** argv) {
   }
 
   std::vector<std::string> warnings;
-  const vcache::core::RootMap roots = vcache::core::BuildRootMap(config, &warnings);
+  const vcache::core::RootMap roots = vcache::core::BuildRootMap(config, &warnings, command);
   ReportWarnings(warnings);
 
   if (roots.empty()) {

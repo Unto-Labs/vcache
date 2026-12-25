@@ -7492,6 +7492,13 @@ rm -f "$WORK/mf-alias"
 unset VCACHE_CXX_MANIFEST
 
 # --------------------------------------------------------------------------
+section "--show-stats --json"
+if command -v python3 >/dev/null 2>&1; then
+  python3 "$TOP/tests/stats_json_test.py" "$VCACHE" || bad "JSON statistics"
+else
+  skipped "JSON statistics require python3"
+fi
+
 section "--show-stats breaks decisions down by reason"
 
 # The positional counters say how many invocations were declined; the reason

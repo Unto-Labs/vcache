@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iomanip>
+#include <locale>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -279,6 +281,45 @@ std::string FormatStats(const Stats& stats, const std::string& cache_dir,
   out << "cache size";
   out.unsetf(std::ios::left);
   out << human(cache_bytes) << " / " << human(max_bytes) << "\n";
+  return out.str();
+}
+
+std::string FormatStatsJson(const Stats& stats, uint64_t cache_bytes, uint64_t max_bytes) {
+  // Keep script-facing names independent of changes to the display labels.
+  static constexpr const char* fields[] = {
+      "hit_disk", "hit_s3", "miss", "uncacheable", "compile_failed",
+      "entries_stored", "store_failed", "preprocess_failed", "cache_media_errors",
+      "manifest_hits", "pp_hits_recorded",
+  };
+  static_assert(std::size(fields) == static_cast<size_t>(Counter::kCount));
+
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << "{\"counters\":{";
+  for (size_t i = 0; i < std::size(fields); ++i) {
+    out << std::quoted(fields[i]) << ':' << stats.values[i] << ',';
+  }
+  out << "\"passthrough\":" << SumReasons(stats, Outcome::kPassthrough)
+      << "},\"reasons\":{";
+  // As in the text report, only emit labels from this build's reason table.
+  const char* separator = "";
+  for (const ReasonInfo& info : kReasons) {
+    if (const uint64_t count = stats.GetReason(info.reason)) {
+      out << separator << std::quoted(info.name) << ':' << count;
+      separator = ",";
+    }
+  }
+  out << "},\"cache_bytes\":" << cache_bytes << ",\"max_bytes\":" << max_bytes
+      << ",\"hit_rate_percent\":";
+  const double hits = static_cast<double>(stats.Get(Counter::kHitDisk)) +
+                      static_cast<double>(stats.Get(Counter::kHitS3));
+  const double lookups = hits + static_cast<double>(stats.Get(Counter::kMiss));
+  if (lookups == 0) {
+    out << "null";
+  } else {
+    out << std::fixed << std::setprecision(2) << 100.0 * hits / lookups;
+  }
+  out << "}\n";
   return out.str();
 }
 

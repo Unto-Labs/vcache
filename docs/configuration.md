@@ -1325,6 +1325,19 @@ the number of observations and the median and maximum of `max_rss_kb` and
 `wall_ms`, then up to ten cost keys with the largest peak and their canonical
 source path.
 
+`--show-stats --json` (or `-s --json`) prints one JSON object for scripts.
+`counters` contains integer counts, including zeros; `reasons` maps the same
+nonzero reason labels as the text report to counts. `cache_bytes` and
+`max_bytes` are byte counts. `hit_rate_percent` is a number from 0 to 100,
+or `null` before the first lookup. For example, to get the total hit count:
+
+```sh
+vcache --show-stats --json | jq '.counters | .hit_disk + .hit_s3'
+```
+
+This is a cumulative report, not the result of the last compile. It omits
+paths, backend details and daemon status and does not contact the daemon.
+
 `--show-stats` lists *manifest hits* under the two hit rows: the hits a
 manifest answered, without running the preprocessor for C and C++ or the
 dep-info run for Rust. They are part of the hit counts above them, not added

@@ -66,7 +66,7 @@ void PrintUsage() {
       "Options:\n"
       "  -h, --help            show this help\n"
       "  -V, --version         show the version\n"
-      "  -s, --show-stats      show cache statistics\n"
+      "  -s, --show-stats [--json]  show cache statistics\n"
       "      --show-costs      show compile and link memory and wall time\n"
       "  -z, --zero-stats      reset statistics counters\n"
       "  -C, --clear           delete all cached entries\n"
@@ -397,10 +397,15 @@ FrontOptions ParseFrontOptions(int argc, char** argv) {
   return opts;
 }
 
-int ShowStats(const vcache::core::Config& config) {
+int ShowStats(const vcache::core::Config& config, bool json) {
   vcache::storage::DiskStorage disk(config.disk.dir, config.disk.max_size,
                                     /*read_only=*/true);
   const vcache::core::Stats stats = vcache::core::ReadStats(config.disk.dir);
+  if (json) {
+    const auto report = vcache::core::FormatStatsJson(stats, disk.TotalSize(), config.disk.max_size);
+    std::fputs(report.c_str(), stdout);
+    return 0;
+  }
   std::string text = vcache::core::FormatStats(stats, config.disk.dir,
                                                disk.TotalSize(), config.disk.max_size);
   std::fputs(text.c_str(), stdout);
@@ -500,7 +505,14 @@ int main(int argc, char** argv) {
           kVersion);
       return 0;
     }
-    if (first == "-s" || first == "--show-stats") return ShowStats(config);
+    if (first == "-s" || first == "--show-stats") {
+      const bool json = argc == 3 && std::strcmp(argv[2], "--json") == 0;
+      if (argc != 2 && !json) {
+        std::fprintf(stderr, "usage: vcache --show-stats [--json]\n");
+        return 1;
+      }
+      return ShowStats(config, json);
+    }
     if (first == "--show-costs") return ShowCosts(config);
     if (first == "-z" || first == "--zero-stats") {
       return vcache::core::ZeroStats(config.disk.dir) ? 0 : 1;

@@ -78,4 +78,6 @@ bool ZeroStats(const std::string& cache_dir);
 std::string FormatStats(const Stats& stats, const std::string& cache_dir,
                         uint64_t cache_bytes, uint64_t max_bytes);
 
+std::string FormatStatsJson(const Stats& stats, uint64_t cache_bytes, uint64_t max_bytes);
+
 }  // namespace vcache::core

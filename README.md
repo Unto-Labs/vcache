@@ -105,6 +105,17 @@ Roots may be given as `PATH`, `PATH=name` (→ `/vcache/name`), or
 repeated, come from `--vcache-root=`, `VCACHE_ROOTS` (colon-separated), or the
 config file.
 
+Set `VCACHE_ROOTS=auto` (or `roots = ["auto"]`) to discover roots from the
+current directory and absolute paths on the compiler command line. For example,
+if `/work/topic` is a linked worktree of `/src/project`, both checkouts map to
+`/vcache/project` in their respective builds. vcache follows Git's `commondir`
+file and uses the main checkout's directory name, without running Git. A Cargo
+`CACHEDIR.TAG` marks a target directory as `/vcache/cargo-target`.
+
+`--show-roots` shows discovery for the current directory. Explicit roots disable
+discovery; use them for paths visible only after preprocessing, or `./auto` to
+name a literal directory called `auto`.
+
 vcache also maps the **current directory** by default, because `DW_AT_comp_dir`
 records the build directory rather than the source directory. Disable with
 `VCACHE_MAP_CWD=0` if you have a reason to.

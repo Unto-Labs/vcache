@@ -242,6 +242,32 @@ EOF
 }
 
 # --------------------------------------------------------------------------
+section "automatic checkout and Cargo roots"
+reset_cache
+auto_base=$(cd "$WORK" && pwd -P)
+repo="$auto_base/project"
+linked="$auto_base/topic"
+mkdir -p "$repo/.git/worktrees/topic" "$linked/build" "$auto_base/out/debug"
+printf 'gitdir: ../project/.git/worktrees/topic\n' > "$linked/.git"
+printf '../..\n' > "$repo/.git/worktrees/topic/commondir"
+check "nested cwd uses the common repository name" \
+  "$(cd "$linked/build" && VCACHE_ROOTS=auto "$VCACHE" --show-roots)" "$linked -> /vcache/project"
+check "explicit roots take precedence" \
+  "$(cd "$linked/build" && VCACHE_ROOTS="auto:$linked=custom" "$VCACHE" --show-roots)" \
+  "$linked -> /vcache/custom"
+for tree in "$repo" "$linked"; do
+  printf 'const char *path = __FILE__;\n' > "$tree/source.c"
+  (cd "$auto_base" && VCACHE_ROOTS=auto "$VCACHE" gcc -c "$tree/source.c" -o "$tree/source.o") || bad "compile in $tree"
+done
+check "out-of-tree compile hits across worktrees" "$(hits)" "1"
+printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$auto_base/out/CACHEDIR.TAG"
+check "generic cache tags are ignored" \
+  "$(cd "$auto_base/out/debug" && VCACHE_ROOTS=auto "$VCACHE" --show-roots)" "$auto_base/out/debug -> /vcache/cwd"
+printf '# This file is a cache directory tag created by cargo.\n' >> "$auto_base/out/CACHEDIR.TAG"
+check "Cargo target directory" \
+  "$(cd "$auto_base/out/debug" && VCACHE_ROOTS=auto "$VCACHE" --show-roots)" "$auto_base/out -> /vcache/cargo-target"
+reset_cache
+
 section "1. cross-directory cache hits (the headline case)"
 
 make_project "$WORK/checkout-a"

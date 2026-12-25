@@ -80,7 +80,8 @@ bool PchCarriesTimestamps(const args::CompilerArgs& parsed, bool is_clang);
 
 // Builds the root mapping for this invocation from configuration, adding the
 // current directory when it would otherwise be left unmapped.
-RootMap BuildRootMap(const Config& config, std::vector<std::string>* warnings);
+RootMap BuildRootMap(const Config& config, std::vector<std::string>* warnings,
+                     const std::vector<std::string>& command);
 
 // Exit status used when error_on_cache_media_failure is set and a layer was
 // broken. Deliberately outside the range compilers use, so a build log can
